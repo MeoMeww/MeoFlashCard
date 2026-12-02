@@ -453,3 +453,6 @@ body.has-img .topbar { background: color-mix(in srgb, var(--panel) 92%, transpar
   .pl-card { padding: 18px; min-height: 240px; }
   .pl-player.font-l #plTerm .rich { font-size: 38px; } .pl-player.font-xl #plTerm .rich { font-size: 48px; }
 }
+.pl-warn { background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; border-radius: 10px; padding: 12px 14px; font-size: 14px; line-height: 1.5; }
+body.dark .pl-warn { background: #431407; border-color: #9a3412; color: #fed7aa; }
+.pl-voices { gap: 8px; flex-wrap: wrap; }

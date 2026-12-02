@@ -586,7 +586,7 @@
   };
 
   // --- Trình phát âm thanh (Audio Player): tự đọc liên tục thẻ của một hoặc nhiều bộ ---
-  const PL_DEFAULT = { gap1: 2, gap2: 2, rate: 0.8, font: "m", content: "td", order: "new", bg: true, loop: true, examples: false, unknown: false, langT: "en-US", langD: "vi-VN" };
+  const PL_DEFAULT = { gap1: 2, gap2: 2, rate: 0.8, font: "m", content: "td", order: "new", bg: true, loop: true, examples: false, unknown: false, langT: "en-US", langD: "vi-VN", missing: "skip" };
   const PL_GAPS = [0, 1, 2, 3, 5, 8];
   const PL_RATES = [[0.5, "Rất chậm"], [0.7, "Chậm"], [0.8, "Bình thường"], [1.0, "Rõ ràng"], [1.2, "Nhanh"], [1.5, "Rất nhanh"]];
   const PL_FONTS = [["s", "Nhỏ"], ["m", "Vừa"], ["l", "Lớn"], ["xl", "XL"]];
@@ -622,7 +622,16 @@
     let items = [], idx = 0, playing = false, token = 0, phase = "";
     const focusLabel = (FOCUS.find((f) => f.id === getFocus()) || FOCUS[0]).label;
     const voices = () => speechSynthesis.getVoices();
-    const voiceFor = (l) => voices().find((x) => x.lang.replace("_", "-").toLowerCase() === l.toLowerCase()) || voices().find((x) => x.lang.toLowerCase().startsWith(l.split("-")[0]));
+    // Chọn giọng đúng ngôn ngữ, ưu tiên giọng tự nhiên (Edge "Natural/Online", Google); KHÔNG lấy giọng ngôn ngữ khác
+    const voiceScore = (x) => (/natural|online|neural/i.test(x.name) ? 3 : 0) + (/google/i.test(x.name) ? 2 : 0) + (x.localService ? 0 : 1);
+    const voiceFor = (l) => {
+      const lang = (x) => x.lang.replace("_", "-").toLowerCase();
+      const same = voices().filter((x) => lang(x) === l.toLowerCase());
+      const pool = same.length ? same : voices().filter((x) => lang(x).split("-")[0] === l.split("-")[0].toLowerCase());
+      return pool.sort((a, b) => voiceScore(b) - voiceScore(a))[0] || null;
+    };
+    const missingLangs = () => voices().length ? [...new Set([opt.langT, opt.langD])].filter((l) => !voiceFor(l)) : [];
+    const LANG_NAME = Object.fromEntries(PL_LANGS);
 
     const buildItems = () => {
       const list = [];
@@ -667,6 +676,11 @@
           <label class="pl-field"><b>Giọng đọc thuật ngữ</b>${sel("plLangT", PL_LANGS, opt.langT)}</label>
           <label class="pl-field"><b>Giọng đọc định nghĩa</b>${sel("plLangD", PL_LANGS, opt.langD)}</label>
         </div>
+        ${missingLangs().length ? `<div class="pl-warn">⚠ Trình duyệt này <b>không có giọng ${missingLangs().map((l) => LANG_NAME[l]).join(", ")}</b> nên nếu vẫn đọc sẽ bị đọc bằng giọng tiếng Anh (sai).
+          <div style="margin-top:6px">Cách khắc phục: trên máy tính hãy mở app bằng <b>Microsoft Edge</b> (có sẵn giọng tiếng Việt HoaiMy / NamMinh); trên điện thoại dùng Chrome Android hoặc Safari iPhone (có sẵn giọng tiếng Việt).</div>
+          <label class="pl-field" style="margin-top:8px"><b>Khi thiếu giọng</b>${sel("plMissing", [["skip", "Không đọc phần đó – chỉ hiển thị trên màn hình"], ["default", "Vẫn đọc bằng giọng mặc định của máy"]], opt.missing)}</label></div>` : ""}
+        <div class="row pl-voices">${[opt.langT, opt.langD].filter((l, i, a) => a.indexOf(l) === i).map((l) => { const v = voiceFor(l); return `<span class="chip">${LANG_NAME[l]}: ${v ? esc(v.name) : "không có giọng"}</span>`; }).join("")}
+          <button type="button" class="btn small" id="plTest">🔊 Nghe thử</button></div>
         <div class="pl-toggles">
           ${toggle("plBg", "Chạy trong nền", opt.bg, "Tiếp tục đọc khi chuyển tab / tắt màn hình (tuỳ trình duyệt)")}
           ${toggle("plLoop", "Lặp lại danh sách phát liên tục", opt.loop)}
@@ -678,6 +692,14 @@
       </div>`;
       const bindSel = (id, key, num) => ($("#" + id).onchange = (e) => { opt[key] = num ? +e.target.value : e.target.value; save(); if (key === "order") settings(); });
       bindSel("plGap1", "gap1", true); bindSel("plGap2", "gap2", true); bindSel("plContent", "content"); bindSel("plOrder", "order"); bindSel("plLangT", "langT"); bindSel("plLangD", "langD");
+      if ($("#plMissing")) bindSel("plMissing", "missing");
+      $("#plLangT").onchange = (e) => { opt.langT = e.target.value; save(); settings(); };
+      $("#plLangD").onchange = (e) => { opt.langD = e.target.value; save(); settings(); };
+      $("#plTest").onclick = () => {
+        const it = items[0]; token++; const tok = token; speechSynthesis.cancel();
+        const t = it ? plSpeakText(it.c.term, true) : "Hello"; const d = it ? plSpeakText(it.c.definition, false) || answerOf(it.c) : "Xin chào";
+        speak(t, opt.langT, tok).then(() => speak(d, opt.langD, tok));
+      };
       const bindChips = (id, key, num) => ($("#" + id).onclick = (e) => {
         const b = e.target.closest(".pl-chip"); if (!b) return;
         opt[key] = num ? +b.dataset.v : b.dataset.v; save();
@@ -764,9 +786,14 @@
     /* ---------- Bộ máy đọc ---------- */
     const speakOne = (text, lang, tok) => new Promise((resolve) => {
       if (tok !== token || !text) return resolve();
+      const v = voiceFor(lang);
+      if (!v && voices().length && opt.missing !== "default") {
+        // máy không có giọng cho ngôn ngữ này → không đọc sai giọng, chỉ dừng một lúc để giữ nhịp
+        return ctx.after(resolve, Math.max(1200, (text.length * 70) / opt.rate));
+      }
       const u = new SpeechSynthesisUtterance(text);
       u.lang = lang;
-      try { const v = voiceFor(lang); if (v) u.voice = v; } catch {}
+      try { if (v) u.voice = v; } catch {}
       u.rate = opt.rate;
       let done = false;
       const fin = () => { if (!done) { done = true; clearTimeout(safety); resolve(); } };
@@ -825,6 +852,9 @@
     // Tạm dừng khi rời tab nếu tắt "Chạy trong nền"
     const onVis = () => { if (document.hidden && playing && !opt.bg) pause(); };
     document.addEventListener("visibilitychange", onVis);
+    // danh sách giọng thường tải chậm → vẽ lại màn cài đặt khi có
+    const onVoices = () => { if ($(".pl-settings")) settings(); };
+    speechSynthesis.addEventListener?.("voiceschanged", onVoices);
     if ("mediaSession" in navigator) {
       const ms = navigator.mediaSession;
       const h = { play: () => play(), pause: () => pause(), nexttrack: () => jump(1), previoustrack: () => jump(-1) };
@@ -833,6 +863,7 @@
     ctx.onCleanup = () => {
       stop();
       document.removeEventListener("visibilitychange", onVis);
+      speechSynthesis.removeEventListener?.("voiceschanged", onVoices);
       if ("mediaSession" in navigator) { for (const k of ["play", "pause", "nexttrack", "previoustrack"]) try { navigator.mediaSession.setActionHandler(k, null); } catch {} try { navigator.mediaSession.metadata = null; } catch {} }
     };
     settings();
