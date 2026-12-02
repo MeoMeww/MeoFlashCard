@@ -595,23 +595,101 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
   // Nhập file: JSON (sao lưu của app) hoặc CSV/TSV (xuất từ Flashcards World, Quizlet, Excel…)
+  // Có thể chọn nhiều file cùng lúc (giữ Ctrl/Shift khi chọn)
   function importFile(targetSet = null) {
     const inp = document.createElement("input");
     inp.type = "file";
+    inp.multiple = true;
     inp.accept = ".json,.csv,.tsv,.txt,application/json,text/csv,text/tab-separated-values,text/plain";
-    inp.onchange = async () => {
-      const file = inp.files[0];
-      if (!file) return;
-      let text = await file.text();
-      if (text.charCodeAt(0) === 0xfeff) text = text.slice(1); // bỏ BOM
-      const looksJSON = /^\s*[\[{]/.test(text);
-      if (looksJSON) { try { importJSONText(JSON.parse(text)); return; } catch { /* rơi xuống CSV */ } }
-      importCSVDialog(text, file.name, targetSet);
-    };
+    inp.onchange = () => importFiles([...inp.files], targetSet);
     inp.click();
   }
+  async function importFiles(files, targetSet = null) {
+    if (!files.length) return;
+    const csvs = [];
+    let jsonSets = 0;
+    for (const file of files) {
+      let text = await file.text();
+      if (text.charCodeAt(0) === 0xfeff) text = text.slice(1); // bỏ BOM
+      if (/^\s*[\[{]/.test(text)) { try { jsonSets += importJSONText(JSON.parse(text), true); continue; } catch { /* rơi xuống CSV */ } }
+      csvs.push({ name: file.name, text });
+    }
+    if (jsonSets) { Store.changed(); toast(`Đã nhập ${jsonSets} bộ thẻ từ JSON`); route(); }
+    if (csvs.length === 1) importCSVDialog(csvs[0].text, csvs[0].name, targetSet);
+    else if (csvs.length > 1) importManyCSVDialog(csvs, targetSet);
+    else if (!jsonSets) toast("File không có bộ thẻ nào");
+  }
+  const csvBaseName = (filename) => filename.replace(/\.(csv|tsv|txt)$/i, "").replace(/^[0-9a-f]{8}-/i, "").replace(/_+/g, " ").replace(/\s+/g, " ").trim();
+  // Nhập nhiều file CSV một lần: mỗi file thành một bộ thẻ (hoặc gộp / thêm vào bộ đang mở)
+  function importManyCSVDialog(csvs, targetSet) {
+    const items = csvs.map((f) => {
+      const rows = parseCSV(f.text, detectDelim(f.text));
+      const heads = rows.length ? rows[0].map((h) => h.trim().toLowerCase()) : [];
+      return { ...f, rows, title: csvBaseName(f.name), isFW: heads.includes("front") && heads.includes("card id") };
+    });
+    const count = (it, swap) => rowsToCards(it.rows, swap).cards.length;
+    const cats = Store.categories();
+    const allFW = items.every((it) => it.isFW);
+    openDialog(
+      `<h2>⬆ Nhập ${items.length} file CSV${allFW ? ' <span class="chip">Flashcards World</span>' : ""}</h2>
+      <div class="sheet-wrap" style="max-height:300px;overflow:auto"><table class="sheet" style="min-width:0;table-layout:fixed">
+        <thead><tr><th style="width:36px"></th><th>Tên bộ thẻ</th><th style="width:70px">Số thẻ</th></tr></thead>
+        <tbody>${items.map((it, i) => `<tr>
+          <td style="text-align:center"><input type="checkbox" name="use${i}" ${it.rows.length ? "checked" : "disabled"}></td>
+          <td><input class="text" name="t${i}" value="${esc(it.title)}" style="width:100%"><small class="muted" style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.name)}</small></td>
+          <td class="mcount" data-i="${i}" style="text-align:center">${count(it, false)}</td></tr>`).join("")}</tbody>
+      </table></div>
+      <label class="field-label">Cách nhập</label>
+      <label class="row"><input type="radio" name="dest" value="each" checked> Mỗi file thành một bộ thẻ riêng</label>
+      <label class="row"><input type="radio" name="dest" value="merge"> Gộp tất cả thành một bộ thẻ</label>
+      ${targetSet ? `<label class="row"><input type="radio" name="dest" value="append"> Thêm tất cả vào bộ <b>${esc(targetSet.title || "(Chưa đặt tên)")}</b></label>` : ""}
+      <div id="mergeWrap" style="display:none"><label class="field-label">Tên bộ thẻ gộp</label><input class="text" name="mtitle" value="${esc(items[0].title)}"></div>
+      <div id="catWrap"><label class="field-label">Danh mục cho bộ mới</label>
+        <select class="text" name="category"><option value="">— Chưa phân loại —</option>${cats.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select></div>
+      <label class="row"><input type="checkbox" name="swap"> Đảo cột: lấy <b>Back</b> làm Term, <b>Front</b> làm Definition</label>
+      <small class="muted">Thẻ trùng Card ID sẽ được bỏ qua khi gộp hoặc thêm vào bộ có sẵn.</small>
+      <div class="actions"><button class="btn" value="cancel">Huỷ</button><button class="btn primary" value="ok">Nhập</button></div>`,
+      (form) => {
+        const swap = form.swap.checked, dest = form.dest.value, category = form.category.value;
+        const chosen = items.map((it, i) => ({ ...it, title: form["t" + i].value.trim() || it.title, cards: rowsToCards(it.rows, swap).cards })).filter((it, i) => form["use" + i].checked && it.cards.length);
+        if (!chosen.length) { toast("Không có thẻ nào để nhập"); return false; }
+        const dedupe = (list, have = new Set()) => list.filter((c) => (have.has(c.id) ? false : (have.add(c.id), true)));
+        if (dest === "append" && targetSet) {
+          const blank = (c) => !plainText(c.term) && !plainText(c.definition);
+          targetSet.cards = targetSet.cards.filter((c) => !blank(c));
+          const add = dedupe(chosen.flatMap((it) => it.cards), new Set(targetSet.cards.map((c) => c.id)));
+          targetSet.cards.push(...add);
+          Store.touch(targetSet);
+          toast(add.length ? `Đã thêm ${add.length} thẻ từ ${chosen.length} file` : "Tất cả thẻ đã có trong bộ này");
+          route();
+          return;
+        }
+        const desc = chosen.every((it) => it.isFW) ? "Nhập từ Flashcards World" : "";
+        const make = (title, cards) => { const set = normalizeSet({ id: uid(), title, description: desc, category, cards }); Store.data.sets[set.id] = set; return set; };
+        if (dest === "merge") {
+          const cards = dedupe(chosen.flatMap((it) => it.cards));
+          const set = make(form.mtitle.value.trim() || chosen[0].title, cards);
+          Store.changed();
+          toast(`Đã tạo bộ "${set.title}" với ${cards.length} thẻ`);
+          location.hash = `#/set/${set.id}/edit`;
+        } else {
+          const total = chosen.reduce((n, it) => (make(it.title, it.cards), n + it.cards.length), 0);
+          Store.changed();
+          toast(`Đã tạo ${chosen.length} bộ thẻ (${total} thẻ)`);
+          location.hash = "#/";
+        }
+        route();
+      }
+    );
+    const form = $("#dialogForm");
+    form.swap.onchange = () => $$(".mcount", form).forEach((td) => (td.textContent = count(items[+td.dataset.i], form.swap.checked)));
+    $$("input[name=dest]", form).forEach((r) => (r.onchange = () => {
+      $("#mergeWrap", form).style.display = form.dest.value === "merge" ? "" : "none";
+      $("#catWrap", form).style.display = form.dest.value === "append" ? "none" : "";
+    }));
+  }
   const importJSONFile = () => importFile(null);
-  function importJSONText(obj) {
+  function importJSONText(obj, silent = false) {
     let count = 0;
     const sets = obj.sets ? Object.values(obj.sets) : obj.cards ? [obj] : Array.isArray(obj) ? obj : [];
     for (const s of sets) {
@@ -620,7 +698,8 @@
       Store.data.sets[id] = normalizeSet({ ...s, id, updatedAt: now() });
       count++;
     }
-    if (!count) { toast("File không có bộ thẻ nào"); return; }
+    if (silent) return count;
+    if (!count) { toast("File không có bộ thẻ nào"); return 0; }
     Store.changed();
     toast(`Đã nhập ${count} bộ thẻ`);
     route();
@@ -685,7 +764,7 @@
     const delim = detectDelim(text);
     const rows = parseCSV(text, delim);
     if (!rows.length) { toast("File trống hoặc không đọc được"); return; }
-    const baseName = filename.replace(/\.(csv|tsv|txt)$/i, "").replace(/^[0-9a-f]{8}-/i, "").replace(/_+/g, " ").replace(/\s+/g, " ").trim();
+    const baseName = csvBaseName(filename);
     const isFW = rows[0].map((h) => h.trim().toLowerCase()).includes("front") && rows[0].map((h) => h.trim().toLowerCase()).includes("card id");
     const preview = (swap) => {
       const { cards } = rowsToCards(rows, swap);
