@@ -71,7 +71,9 @@ input.text, textarea.text, select.text {
   padding: 10px 12px; font: inherit; color: var(--text); outline: none;
 }
 input.text:focus, textarea.text:focus, select.text:focus { border-color: var(--primary); background: #fff; box-shadow: 0 0 0 3px var(--primary-soft); }
-.set-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+/* Thư viện: rộng hơn, tối đa 4 cột (tự giảm 3/2/1 cột trên màn hình nhỏ) */
+main.lib { max-width: 1240px; }
+.set-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(240px, calc((100% - 3 * 14px) / 4)), 1fr)); gap: 14px; }
 .set-tile {
   position: relative; background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
   padding: 18px 18px 16px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 10px; cursor: pointer; transition: box-shadow .15s, transform .15s;
