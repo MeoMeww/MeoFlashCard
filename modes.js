@@ -53,6 +53,7 @@
     { id: "writing", icon: "✎", name: "Writing", desc: "Gõ câu trả lời để nhớ lâu hơn." },
     { id: "match", icon: "☰", name: "Match List", desc: "Ghép thuật ngữ với định nghĩa trong danh sách." },
     { id: "audio", icon: "🎧", name: "Audio Review", desc: "Nghe thuật ngữ rồi mở đáp án — luyện không cần nhìn." },
+    { id: "player", icon: "🎙", name: "Trình phát âm thanh", desc: "Nghe liên tục thẻ của bạn như podcast — chỉnh tốc độ, khoảng nghỉ, nghe nhiều bộ." },
   ];
   // Các chế độ ẩn khỏi danh sách nhưng vẫn mở được qua đường dẫn #/set/:id/mode/:name
   const HIDDEN = [
@@ -182,6 +183,7 @@
       document.removeEventListener("keydown", keyHandler);
       ctx.timers.forEach(clearInterval);
       if (window.speechSynthesis) speechSynthesis.cancel();
+      if (ctx.onCleanup) ctx.onCleanup();
     });
     if (!cards.length) { empty(ctx, "Không có thẻ nào khớp bộ lọc Study focus."); return; }
     MODES[id](ctx);
@@ -581,6 +583,259 @@
     };
     if (!voices().length) speechSynthesis.onvoiceschanged = () => { if (i === 0) show(); };
     show();
+  };
+
+  // --- Trình phát âm thanh (Audio Player): tự đọc liên tục thẻ của một hoặc nhiều bộ ---
+  const PL_DEFAULT = { gap1: 2, gap2: 2, rate: 0.8, font: "m", content: "td", order: "new", bg: true, loop: true, examples: false, unknown: false, langT: "en-US", langD: "vi-VN" };
+  const PL_GAPS = [0, 1, 2, 3, 5, 8];
+  const PL_RATES = [[0.5, "Rất chậm"], [0.7, "Chậm"], [0.8, "Bình thường"], [1.0, "Rõ ràng"], [1.2, "Nhanh"], [1.5, "Rất nhanh"]];
+  const PL_FONTS = [["s", "Nhỏ"], ["m", "Vừa"], ["l", "Lớn"], ["xl", "XL"]];
+  const PL_CONTENT = [["td", "Thuật ngữ → Định nghĩa"], ["dt", "Định nghĩa → Thuật ngữ"], ["t", "Chỉ thuật ngữ"], ["d", "Chỉ định nghĩa"]];
+  const PL_ORDER = [["new", "Hiển thị thẻ mới trước"], ["orig", "Thứ tự gốc"], ["random", "Ngẫu nhiên"], ["unknown", "Thẻ chưa thuộc trước"]];
+  const PL_LANGS = [["en-US", "English (US)"], ["en-GB", "English (UK)"], ["vi-VN", "Tiếng Việt"]];
+  // Chữ để đọc: bỏ tiền tố loại từ ("n. |"), tuỳ chọn bỏ ví dụ (chữ nghiêng) và đường link
+  const plSpeakText = (html, withExamples) => {
+    const div = document.createElement("div");
+    div.innerHTML = M.renderRich(html || "");
+    $$(".cloze", div).forEach((x) => x.replaceWith(x.textContent));
+    if (!withExamples) $$("i, em", div).forEach((x) => x.remove());
+    $$("br", div).forEach((x) => x.replaceWith(". "));
+    return div.textContent.replace(/https?:\/\/\S+/g, "").replace(/^[a-z. /()]+\|\s*/i, "").replace(/(\.\s*){2,}/g, ". ").replace(/\s+/g, " ").replace(/^[.\s]+|[.\s]+$/g, "").trim();
+  };
+  // Chrome dừng các câu dài > ~15 giây → chia nhỏ theo câu / dấu phẩy
+  const plChunks = (text) => {
+    const out = [];
+    for (const s of text.split(/(?<=[.!?;:])\s+/)) {
+      if (s.length <= 180) { if (s.trim()) out.push(s); continue; }
+      let cur = "";
+      for (const w of s.split(/(?<=,)\s+|\s+/)) { if ((cur + " " + w).length > 180) { out.push(cur); cur = w; } else cur = cur ? cur + " " + w : w; }
+      if (cur) out.push(cur);
+    }
+    return out;
+  };
+
+  MODES.player = (ctx) => {
+    if (!window.speechSynthesis) return empty(ctx, "Trình duyệt này không hỗ trợ đọc văn bản (Web Speech).");
+    const opt = { ...PL_DEFAULT, ...lsGet("mc-player", {}) };
+    const save = () => lsSet("mc-player", opt);
+    let setIds = [ctx.set.id];
+    let items = [], idx = 0, playing = false, token = 0, phase = "";
+    const focusLabel = (FOCUS.find((f) => f.id === getFocus()) || FOCUS[0]).label;
+    const voices = () => speechSynthesis.getVoices();
+    const voiceFor = (l) => voices().find((x) => x.lang.replace("_", "-").toLowerCase() === l.toLowerCase()) || voices().find((x) => x.lang.toLowerCase().startsWith(l.split("-")[0]));
+
+    const buildItems = () => {
+      const list = [];
+      for (const sid of setIds) {
+        const s = Store.get(sid); if (!s) continue;
+        const p = Store.progress(s.id);
+        s.cards.filter(usable).filter(focusFilter(s)).forEach((c, k) => { if (!opt.unknown || p[c.id]?.s !== "know") list.push({ c, s, k, known: p[c.id]?.s === "know" }); });
+      }
+      // nghe nhiều bộ: phát lần lượt từng bộ; trong mỗi bộ sắp theo thứ tự đã chọn
+      const si = (x) => setIds.indexOf(x.s.id);
+      if (opt.order === "new") list.sort((a, b) => si(a) - si(b) || (b.c.createdAt || 0) - (a.c.createdAt || 0) || b.k - a.k);
+      else if (opt.order === "random") return shuffle(list);
+      else if (opt.order === "unknown") list.sort((a, b) => si(a) - si(b) || (a.known - b.known) || a.k - b.k);
+      return list;
+    };
+
+    /* ---------- Màn hình cài đặt ---------- */
+    const sel = (id, arr, val) => `<select class="text pl-select" id="${id}">${arr.map(([v, n]) => `<option value="${v}" ${String(v) === String(val) ? "selected" : ""}>${n}</option>`).join("")}</select>`;
+    const chips = (id, arr, val, fmt) => `<div class="pl-chips" id="${id}">${arr.map(([v, n]) => `<button type="button" class="pl-chip ${String(v) === String(val) ? "on" : ""}" data-v="${v}">${fmt ? fmt(v, n) : n}</button>`).join("")}</div>`;
+    const toggle = (id, label, on, note = "") => `<label class="pl-toggle"><span>${label}${note ? `<small>${note}</small>` : ""}</span><span class="switch"><input type="checkbox" id="${id}" ${on ? "checked" : ""}><span class="slider"></span></span></label>`;
+    const settings = () => {
+      stop();
+      ctx.onKey = null;
+      items = buildItems();
+      const names = setIds.map((id) => Store.get(id)?.title || "(Chưa đặt tên)");
+      ctx.bar(0, 0);
+      $("#barText").textContent = `${items.length} cards`;
+      ctx.stage.innerHTML = `<div class="pl-settings">
+        <div class="pl-info"><b>${setIds.length > 1 ? `${setIds.length} bộ thẻ` : esc(names[0])}</b>
+          <div>${setIds.length > 1 ? esc(names.join(" · ")) : ""}</div>
+          <div>${esc(focusLabel)} · ${items.length} thẻ</div></div>
+        <button type="button" class="btn pl-multi" id="plMulti">☰ Nghe nhiều bộ${setIds.length > 1 ? ` (${setIds.length})` : ""}</button>
+        <div class="pl-grid">
+          <label class="pl-field"><b>Khoảng nghỉ giữa Thuật ngữ &amp; Định nghĩa</b>${sel("plGap1", PL_GAPS.map((g) => [g, g ? g + " giây" : "Không nghỉ"]), opt.gap1)}</label>
+          <label class="pl-field"><b>Khoảng nghỉ giữa các thẻ</b>${sel("plGap2", PL_GAPS.map((g) => [g, g ? g + " giây" : "Không nghỉ"]), opt.gap2)}</label>
+        </div>
+        <div class="pl-field"><b>Tốc độ đọc</b>${chips("plRate", PL_RATES, opt.rate, (v, n) => `${Number(v).toFixed(1)}x ${n}`)}</div>
+        <div class="pl-field"><b>Cỡ chữ khi ôn tập</b>${chips("plFont", PL_FONTS, opt.font)}</div>
+        <div class="pl-grid">
+          <label class="pl-field"><b>Nội dung đọc</b>${sel("plContent", PL_CONTENT, opt.content)}</label>
+          <label class="pl-field"><b>☰ Thứ tự thẻ</b>${sel("plOrder", PL_ORDER, opt.order)}</label>
+          <label class="pl-field"><b>Giọng đọc thuật ngữ</b>${sel("plLangT", PL_LANGS, opt.langT)}</label>
+          <label class="pl-field"><b>Giọng đọc định nghĩa</b>${sel("plLangD", PL_LANGS, opt.langD)}</label>
+        </div>
+        <div class="pl-toggles">
+          ${toggle("plBg", "Chạy trong nền", opt.bg, "Tiếp tục đọc khi chuyển tab / tắt màn hình (tuỳ trình duyệt)")}
+          ${toggle("plLoop", "Lặp lại danh sách phát liên tục", opt.loop)}
+          ${toggle("plEx", "Bao gồm ví dụ", opt.examples, "Đọc cả phần ví dụ (chữ nghiêng) trong định nghĩa")}
+          ${toggle("plUnknown", "Chỉ thẻ chưa thuộc", opt.unknown)}
+        </div>
+        <button type="button" class="btn primary pl-start" id="plStart" ${items.length ? "" : "disabled"}>▶ BẮT ĐẦU</button>
+        ${items.length ? "" : `<div class="muted" style="text-align:center">Không có thẻ nào khớp lựa chọn.</div>`}
+      </div>`;
+      const bindSel = (id, key, num) => ($("#" + id).onchange = (e) => { opt[key] = num ? +e.target.value : e.target.value; save(); if (key === "order") settings(); });
+      bindSel("plGap1", "gap1", true); bindSel("plGap2", "gap2", true); bindSel("plContent", "content"); bindSel("plOrder", "order"); bindSel("plLangT", "langT"); bindSel("plLangD", "langD");
+      const bindChips = (id, key, num) => ($("#" + id).onclick = (e) => {
+        const b = e.target.closest(".pl-chip"); if (!b) return;
+        opt[key] = num ? +b.dataset.v : b.dataset.v; save();
+        $$(`#${id} .pl-chip`).forEach((x) => x.classList.toggle("on", x === b));
+      });
+      bindChips("plRate", "rate", true); bindChips("plFont", "font");
+      const bindTog = (id, key, redraw) => ($("#" + id).onchange = (e) => { opt[key] = e.target.checked; save(); if (redraw) settings(); });
+      bindTog("plBg", "bg"); bindTog("plLoop", "loop"); bindTog("plEx", "examples"); bindTog("plUnknown", "unknown", true);
+      $("#plMulti").onclick = pickSets;
+      $("#plStart").onclick = () => { idx = 0; player(); play(); };
+      ctx.onKey = (e) => { if (e.key === "Enter" && items.length) $("#plStart").click(); };
+    };
+    const pickSets = () => {
+      const all = Store.sets().filter((s) => s.cards.some(usable));
+      openDialog(`<h2>☰ Nghe nhiều bộ</h2>
+        <small class="muted">Chọn các bộ thẻ muốn nghe liên tiếp. Bộ lọc Study focus vẫn được áp dụng.</small>
+        <div class="row" style="gap:8px"><button type="button" class="btn small" id="plAll">Chọn tất cả</button><button type="button" class="btn small" id="plNone">Bỏ chọn</button></div>
+        <div class="pl-setlist">${all.map((s) => `<label class="row"><input type="checkbox" name="s" value="${s.id}" ${setIds.includes(s.id) ? "checked" : ""}> <span style="flex:1">${esc(s.title || "(Chưa đặt tên)")}</span><span class="chip">${s.cards.filter(usable).length}</span></label>`).join("")}</div>
+        <div class="actions"><button class="btn" value="cancel">Huỷ</button><button class="btn primary" value="ok">Xong</button></div>`,
+        (form) => {
+          const ids = $$("input[name=s]:checked", form).map((x) => x.value);
+          if (!ids.length) { toast("Hãy chọn ít nhất một bộ thẻ"); return false; }
+          // giữ bộ đang mở lên đầu, các bộ khác theo thứ tự trong thư viện
+          setIds = [...ids.filter((id) => id === ctx.set.id), ...ids.filter((id) => id !== ctx.set.id)];
+          settings();
+        });
+      const form = $("#dialogForm");
+      $("#plAll", form).onclick = () => $$("input[name=s]", form).forEach((x) => (x.checked = true));
+      $("#plNone", form).onclick = () => $$("input[name=s]", form).forEach((x) => (x.checked = false));
+    };
+
+    /* ---------- Màn hình phát ---------- */
+    const player = () => {
+      ctx.stage.innerHTML = `<div class="pl-player font-${opt.font}">
+        <div class="pl-meta"><span id="plSet"></span><span id="plPos"></span></div>
+        <div class="pl-card">
+          <div class="pl-side" id="plTerm"><small>THUẬT NGỮ</small><div class="rich"></div></div>
+          <div class="pl-side" id="plDef"><small>ĐỊNH NGHĨA</small><div class="rich"></div></div>
+        </div>
+        <div class="pl-controls">
+          <button type="button" class="pl-btn" id="plPrev" title="Thẻ trước (←)">⏮</button>
+          <button type="button" class="pl-btn big" id="plPlay" title="Phát / tạm dừng (Space)">▶</button>
+          <button type="button" class="pl-btn" id="plNext" title="Thẻ sau (→)">⏭</button>
+        </div>
+        <div class="row" style="justify-content:center;gap:8px">
+          <span class="chip">${Number(opt.rate).toFixed(1)}x</span><span class="chip">${opt.loop ? "🔁 Lặp lại" : "Không lặp"}</span>
+          <button type="button" class="btn small" id="plSettings">⚙ Cài đặt</button>
+        </div>
+      </div>`;
+      $("#plPlay").onclick = () => (playing ? pause() : play());
+      $("#plPrev").onclick = () => jump(-1);
+      $("#plNext").onclick = () => jump(1);
+      $("#plSettings").onclick = settings;
+      ctx.onKey = (e) => {
+        if (e.code === "Space") { e.preventDefault(); playing ? pause() : play(); }
+        else if (e.key === "ArrowRight") jump(1);
+        else if (e.key === "ArrowLeft") jump(-1);
+      };
+      render();
+    };
+    const render = () => {
+      const it = items[idx]; if (!it || !$("#plTerm")) return;
+      $("#plTerm .rich").innerHTML = M.renderRich(it.c.term);
+      $("#plDef .rich").innerHTML = answerHtml(it.c);
+      const showDef = opt.content !== "t" || phase === "done";
+      $("#plDef").style.display = opt.content === "t" ? "none" : "";
+      $("#plTerm").style.display = opt.content === "d" ? "none" : "";
+      $("#plTerm").classList.toggle("reading", phase === "t");
+      $("#plDef").classList.toggle("reading", phase === "d");
+      $("#plDef").classList.toggle("dim", showDef && opt.content === "td" && (phase === "t" || phase === "gap"));
+      $("#plTerm").classList.toggle("dim", opt.content === "dt" && (phase === "d" || phase === "gap"));
+      $("#plSet").textContent = setIds.length > 1 ? it.s.title : "";
+      $("#plPos").textContent = `${idx + 1} / ${items.length}`;
+      $("#plPlay").textContent = playing ? "⏸" : "▶";
+      ctx.bar(idx, items.length);
+      if ("mediaSession" in navigator) {
+        try {
+          navigator.mediaSession.metadata = new MediaMetadata({ title: termText(it.c), artist: answerOf(it.c), album: it.s.title || "MeoCards" });
+          navigator.mediaSession.playbackState = playing ? "playing" : "paused";
+        } catch {}
+      }
+    };
+
+    /* ---------- Bộ máy đọc ---------- */
+    const speakOne = (text, lang, tok) => new Promise((resolve) => {
+      if (tok !== token || !text) return resolve();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = lang;
+      try { const v = voiceFor(lang); if (v) u.voice = v; } catch {}
+      u.rate = opt.rate;
+      let done = false;
+      const fin = () => { if (!done) { done = true; clearTimeout(safety); resolve(); } };
+      // một số trình duyệt không bắn sự kiện onend → hẹn giờ dự phòng
+      const safety = setTimeout(fin, (text.length * 90) / opt.rate + 4000);
+      u.onend = fin; u.onerror = fin;
+      speechSynthesis.speak(u);
+    });
+    const speak = async (text, lang, tok) => { for (const part of plChunks(text)) { if (tok !== token) return; await speakOne(part, lang, tok); } };
+    const wait = (sec, tok) => new Promise((r) => { if (!sec || tok !== token) return r(); ctx.after(r, sec * 1000); });
+    const run = async (tok) => {
+      while (tok === token) {
+        if (idx >= items.length) {
+          if (opt.loop && items.length) { idx = 0; if (opt.order === "random") items = shuffle(items); continue; }
+          return finish();
+        }
+        const it = items[idx];
+        const T = { side: "t", text: plSpeakText(it.c.term, true), lang: opt.langT };
+        const D = { side: "d", text: plSpeakText(it.c.mc ? it.c.choices.filter((x) => x.correct).map((x) => x.html).join(" / ") : it.c.definition, opt.examples) || answerOf(it.c), lang: opt.langD };
+        const parts = { td: [T, D], dt: [D, T], t: [T], d: [D] }[opt.content] || [T, D];
+        for (let k = 0; k < parts.length; k++) {
+          phase = parts[k].side; render();
+          await speak(parts[k].text, parts[k].lang, tok);
+          if (tok !== token) return;
+          if (k < parts.length - 1) { phase = "gap"; render(); await wait(opt.gap1, tok); if (tok !== token) return; }
+        }
+        phase = "done"; render();
+        await wait(opt.gap2 || 0.3, tok);
+        if (tok !== token) return;
+        idx++;
+      }
+    };
+    const stop = () => { token++; playing = false; phase = ""; speechSynthesis.cancel(); };
+    const play = () => {
+      if (!items.length) return;
+      if (idx >= items.length) idx = 0;
+      token++; speechSynthesis.cancel(); playing = true; phase = "";
+      render(); run(token);
+    };
+    const pause = () => { stop(); render(); };
+    const jump = (d) => {
+      const was = playing; stop();
+      idx = Math.max(0, Math.min(items.length - 1, idx + d));
+      if (was) play(); else render();
+    };
+    const finish = () => {
+      playing = false; phase = "";
+      ctx.bar(1, 1);
+      ctx.onKey = null;
+      ctx.stage.innerHTML = `<div class="result-box"><div class="score">🎧</div><p>Đã phát hết ${items.length} thẻ</p>
+        <div class="row" style="justify-content:center"><button class="btn primary" id="again">▶ Phát lại</button><button class="btn" id="plSet2">⚙ Cài đặt</button><button class="btn" data-modes="${ctx.set.id}">Chế độ khác</button></div></div>`;
+      $("#again").onclick = () => { idx = 0; player(); play(); };
+      $("#plSet2").onclick = settings;
+    };
+
+    // Tạm dừng khi rời tab nếu tắt "Chạy trong nền"
+    const onVis = () => { if (document.hidden && playing && !opt.bg) pause(); };
+    document.addEventListener("visibilitychange", onVis);
+    if ("mediaSession" in navigator) {
+      const ms = navigator.mediaSession;
+      const h = { play: () => play(), pause: () => pause(), nexttrack: () => jump(1), previoustrack: () => jump(-1) };
+      for (const [k, fn] of Object.entries(h)) try { ms.setActionHandler(k, fn); } catch {}
+    }
+    ctx.onCleanup = () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVis);
+      if ("mediaSession" in navigator) { for (const k of ["play", "pause", "nexttrack", "previoustrack"]) try { navigator.mediaSession.setActionHandler(k, null); } catch {} try { navigator.mediaSession.metadata = null; } catch {} }
+    };
+    settings();
   };
 
   // --- Word Salad ---
