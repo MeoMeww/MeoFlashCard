@@ -183,6 +183,7 @@
       document.removeEventListener("keydown", keyHandler);
       ctx.timers.forEach(clearInterval);
       if (window.speechSynthesis) speechSynthesis.cancel();
+      VI_AI.stop();
       if (ctx.onCleanup) ctx.onCleanup();
     });
     if (!cards.length) { empty(ctx, "Không có thẻ nào khớp bộ lọc Study focus."); return; }
@@ -530,6 +531,60 @@
     show();
   };
 
+  /* ===================== Giọng AI tiếng Việt (Piper chạy ngay trong trình duyệt) =====================
+   * Dùng khi máy không có sẵn giọng tiếng Việt (vd. Chrome trên Windows). Mô hình vi_VN-vais1000-medium (~60 MB)
+   * chỉ tải 1 lần, trình duyệt lưu lại (OPFS) nên các lần sau dùng được cả khi offline. */
+  const VI_AI = {
+    voiceId: "vi_VN-vais1000-medium",
+    sizeMB: 60,
+    lib: null, loading: null, queue: Promise.resolve(), cache: new Map(), audio: null, endAudio: null,
+    onProgress: null, // (pct) => void — để hiển thị tiến độ tải mô hình
+    get ready() { return !!lsGet("mc-vi-ai-ready", false); },
+    async load() {
+      if (this.lib) return this.lib;
+      this.loading = this.loading || import("https://cdn.jsdelivr.net/npm/@diffusionstudio/vits-web@1.0.3/+esm");
+      try { this.lib = await this.loading; } catch (e) { this.loading = null; throw e; }
+      return this.lib;
+    },
+    // tạo âm thanh cho đoạn văn (có cache, chạy lần lượt để không làm treo máy)
+    synth(text) {
+      const key = String(text || "").trim();
+      if (!key) return Promise.resolve(null);
+      if (this.cache.has(key)) return this.cache.get(key);
+      const job = (this.queue = this.queue.catch(() => {}).then(async () => {
+        const lib = await this.load();
+        const wav = await lib.predict({ text: key, voiceId: this.voiceId }, (p) => {
+          if (p && p.total && this.onProgress) this.onProgress(Math.round((p.loaded / p.total) * 100));
+        });
+        if (!this.ready) lsSet("mc-vi-ai-ready", true);
+        if (this.onProgress) this.onProgress(100);
+        return URL.createObjectURL(wav);
+      }));
+      this.cache.set(key, job);
+      job.catch(() => this.cache.delete(key));
+      if (this.cache.size > 400) { const [k, v] = this.cache.entries().next().value; this.cache.delete(k); v.then((u) => u && URL.revokeObjectURL(u)).catch(() => {}); }
+      return job;
+    },
+    // phát; Promise xong khi đọc hết hoặc bị dừng
+    play(url, rate = 1) {
+      this.stop();
+      if (!url) return Promise.resolve();
+      return new Promise((resolve) => {
+        const a = new Audio(url);
+        a.playbackRate = Math.max(0.5, Math.min(2, rate));
+        try { a.preservesPitch = true; } catch {}
+        this.audio = a;
+        const done = () => { if (this.audio === a) { this.audio = null; this.endAudio = null; } resolve(); };
+        this.endAudio = done;
+        a.onended = done; a.onerror = done;
+        a.play().catch(done);
+      });
+    },
+    async say(text, rate = 1) { return this.play(await this.synth(text), rate); },
+    stop() { if (this.audio) { try { this.audio.pause(); } catch {} } const f = this.endAudio; this.audio = null; this.endAudio = null; if (f) f(); },
+  };
+  const hasNativeVoice = (l) => speechSynthesis.getVoices().some((x) => x.lang.replace("_", "-").toLowerCase().split("-")[0] === l.split("-")[0].toLowerCase());
+
   // --- Audio Review ---
   MODES.audio = (ctx) => {
     if (!window.speechSynthesis) return empty(ctx, "Trình duyệt này không hỗ trợ đọc văn bản (Web Speech).");
@@ -542,7 +597,8 @@
     const voiceFor = (l) => voices().find((x) => x.lang.replace("_", "-").toLowerCase() === l.toLowerCase()) || voices().find((x) => x.lang.toLowerCase().startsWith(l.split("-")[0]));
     const readText = (c) => (side === "definition" ? answerOf(c) : termText(c)).replace(/^[a-z. /()]+\|\s*/i, "");
     const speak = (text) => {
-      speechSynthesis.cancel();
+      speechSynthesis.cancel(); VI_AI.stop();
+      if (lang === "vi-VN" && voices().length && !hasNativeVoice("vi-VN")) { VI_AI.say(text, 1).catch(() => toast("Không tải được giọng AI tiếng Việt")); return; }
       const u = new SpeechSynthesisUtterance(text);
       u.lang = lang;
       const v = voiceFor(lang);
@@ -561,7 +617,7 @@
             <label class="row">Đọc <select class="text" id="side" style="width:auto;padding:4px 8px"><option value="term" ${side === "term" ? "selected" : ""}>Term</option><option value="definition" ${side === "definition" ? "selected" : ""}>Definition</option></select></label>
             <label class="row">Giọng <select class="text" id="lang" style="width:auto;padding:4px 8px">${LANGS.map(([v, n]) => `<option value="${v}" ${v === lang ? "selected" : ""}>${n}</option>`).join("")}</select></label>
           </span></div>
-        ${noVi ? `<div class="muted" style="font-size:13px;margin-top:6px">⚠ Máy này chưa cài giọng đọc tiếng Việt (Windows: Settings → Time &amp; language → Speech → Add voices → Tiếng Việt). Tạm dùng giọng mặc định.</div>` : ""}
+        ${noVi ? `<div class="muted" style="font-size:13px;margin-top:6px">Máy này không có sẵn giọng tiếng Việt → dùng <b>Giọng AI tiếng Việt</b> chạy ngay trên máy${VI_AI.ready ? "" : ` (lần đầu tải ~${VI_AI.sizeMB} MB, chờ một chút)`}.</div>` : ""}
         <div style="font-size:64px;margin:24px 0 10px">🎧</div>
         <button class="btn primary" id="play">🔊 Nghe lại <small>(Space)</small></button>
         <div class="muted" style="font-size:13px;margin:8px 0 16px">Nghe thuật ngữ, nhớ câu trả lời rồi mở đáp án.</div>
@@ -586,13 +642,13 @@
   };
 
   // --- Trình phát âm thanh (Audio Player): tự đọc liên tục thẻ của một hoặc nhiều bộ ---
-  const PL_DEFAULT = { gap1: 2, gap2: 2, rate: 0.8, font: "m", content: "td", order: "new", bg: true, loop: true, examples: false, unknown: false, langT: "en-US", langD: "vi-VN", missing: "skip" };
+  const PL_DEFAULT = { gap1: 2, gap2: 2, rate: 0.8, font: "m", content: "td", order: "new", bg: true, loop: true, examples: false, unknown: false, langT: "en-US", langD: "vi-VN", missing2: "ai" };
   const PL_GAPS = [0, 1, 2, 3, 5, 8];
   const PL_RATES = [[0.5, "Rất chậm"], [0.7, "Chậm"], [0.8, "Bình thường"], [1.0, "Rõ ràng"], [1.2, "Nhanh"], [1.5, "Rất nhanh"]];
   const PL_FONTS = [["s", "Nhỏ"], ["m", "Vừa"], ["l", "Lớn"], ["xl", "XL"]];
   const PL_CONTENT = [["td", "Thuật ngữ → Định nghĩa"], ["dt", "Định nghĩa → Thuật ngữ"], ["t", "Chỉ thuật ngữ"], ["d", "Chỉ định nghĩa"]];
   const PL_ORDER = [["new", "Hiển thị thẻ mới trước"], ["orig", "Thứ tự gốc"], ["random", "Ngẫu nhiên"], ["unknown", "Thẻ chưa thuộc trước"]];
-  const PL_LANGS = [["en-US", "English (US)"], ["en-GB", "English (UK)"], ["vi-VN", "Tiếng Việt"]];
+  const PL_LANGS = [["en-US", "English (US)"], ["en-GB", "English (UK)"], ["vi-VN", "Tiếng Việt"], ["vi-AI", "Tiếng Việt (giọng AI)"]];
   // Chữ để đọc: bỏ tiền tố loại từ ("n. |"), tuỳ chọn bỏ ví dụ (chữ nghiêng) và đường link
   const plSpeakText = (html, withExamples) => {
     const div = document.createElement("div");
@@ -630,7 +686,20 @@
       const pool = same.length ? same : voices().filter((x) => lang(x).split("-")[0] === l.split("-")[0].toLowerCase());
       return pool.sort((a, b) => voiceScore(b) - voiceScore(a))[0] || null;
     };
-    const missingLangs = () => voices().length ? [...new Set([opt.langT, opt.langD])].filter((l) => !voiceFor(l)) : [];
+    const missingLangs = () => voices().length ? [...new Set([opt.langT, opt.langD])].filter((l) => l !== "vi-AI" && !voiceFor(l)) : [];
+    // Cách đọc cho một ngôn ngữ: giọng của máy | "ai" (giọng AI tiếng Việt) | "skip" (không đọc) | null (để trình duyệt tự chọn)
+    const engineFor = (lang) => {
+      if (lang === "vi-AI") return "ai";
+      const v = voiceFor(lang);
+      if (v) return v;
+      if (!voices().length) return null;
+      if (lang.startsWith("vi") && opt.missing2 === "ai") return "ai";
+      return opt.missing2 === "default" ? null : "skip";
+    };
+    const usesAI = () => [opt.langT, opt.langD].some((l) => engineFor(l) === "ai");
+    const aiRate = () => Math.max(0.5, Math.min(2, opt.rate + 0.2)); // 0.8x "Bình thường" ≈ tốc độ tự nhiên của giọng AI
+    const aiStatus = (pct) => { $$(".pl-ai-status").forEach((el) => { el.textContent = pct >= 100 ? "" : `⏳ Đang tải giọng AI tiếng Việt… ${pct}% (chỉ tải 1 lần)`; }); };
+    VI_AI.onProgress = aiStatus;
     const LANG_NAME = Object.fromEntries(PL_LANGS);
 
     const buildItems = () => {
@@ -676,11 +745,12 @@
           <label class="pl-field"><b>Giọng đọc thuật ngữ</b>${sel("plLangT", PL_LANGS, opt.langT)}</label>
           <label class="pl-field"><b>Giọng đọc định nghĩa</b>${sel("plLangD", PL_LANGS, opt.langD)}</label>
         </div>
-        ${missingLangs().length ? `<div class="pl-warn">⚠ Trình duyệt này <b>không có giọng ${missingLangs().map((l) => LANG_NAME[l]).join(", ")}</b> nên nếu vẫn đọc sẽ bị đọc bằng giọng tiếng Anh (sai).
-          <div style="margin-top:6px">Cách khắc phục: trên máy tính hãy mở app bằng <b>Microsoft Edge</b> (có sẵn giọng tiếng Việt HoaiMy / NamMinh); trên điện thoại dùng Chrome Android hoặc Safari iPhone (có sẵn giọng tiếng Việt).</div>
-          <label class="pl-field" style="margin-top:8px"><b>Khi thiếu giọng</b>${sel("plMissing", [["skip", "Không đọc phần đó – chỉ hiển thị trên màn hình"], ["default", "Vẫn đọc bằng giọng mặc định của máy"]], opt.missing)}</label></div>` : ""}
-        <div class="row pl-voices">${[opt.langT, opt.langD].filter((l, i, a) => a.indexOf(l) === i).map((l) => { const v = voiceFor(l); return `<span class="chip">${LANG_NAME[l]}: ${v ? esc(v.name) : "không có giọng"}</span>`; }).join("")}
-          <button type="button" class="btn small" id="plTest">🔊 Nghe thử</button></div>
+        ${missingLangs().length ? `<div class="${missingLangs().every((l) => l.startsWith("vi")) && opt.missing2 === "ai" ? "pl-note" : "pl-warn"}">${missingLangs().every((l) => l.startsWith("vi"))
+          ? `Trình duyệt này không có sẵn giọng Tiếng Việt → app dùng <b>Giọng AI tiếng Việt</b> chạy ngay trên máy (miễn phí${VI_AI.ready ? ", đã tải sẵn" : `, lần đầu tải ~${VI_AI.sizeMB} MB rồi dùng được cả khi offline`}).`
+          : `⚠ Trình duyệt này <b>không có giọng ${missingLangs().map((l) => LANG_NAME[l]).join(", ")}</b>.`}
+          <label class="pl-field" style="margin-top:8px"><b>Khi máy thiếu giọng</b>${sel("plMissing", [["ai", "Dùng giọng AI tiếng Việt (khuyên dùng)"], ["skip", "Không đọc phần đó – chỉ hiển thị"], ["default", "Đọc bằng giọng mặc định của máy (sai giọng)"]], opt.missing2)}</label></div>` : ""}
+        <div class="row pl-voices">${[opt.langT, opt.langD].filter((l, i, a) => a.indexOf(l) === i).map((l) => { const e = engineFor(l); return `<span class="chip">${LANG_NAME[l]}: ${e === "ai" ? "Giọng AI (Piper)" : e && e !== "skip" ? esc(e.name) : e === "skip" ? "không đọc" : "mặc định"}</span>`; }).join("")}
+          <button type="button" class="btn small" id="plTest">🔊 Nghe thử</button><span class="pl-ai-status muted"></span></div>
         <div class="pl-toggles">
           ${toggle("plBg", "Chạy trong nền", opt.bg, "Tiếp tục đọc khi chuyển tab / tắt màn hình (tuỳ trình duyệt)")}
           ${toggle("plLoop", "Lặp lại danh sách phát liên tục", opt.loop)}
@@ -692,11 +762,11 @@
       </div>`;
       const bindSel = (id, key, num) => ($("#" + id).onchange = (e) => { opt[key] = num ? +e.target.value : e.target.value; save(); if (key === "order") settings(); });
       bindSel("plGap1", "gap1", true); bindSel("plGap2", "gap2", true); bindSel("plContent", "content"); bindSel("plOrder", "order"); bindSel("plLangT", "langT"); bindSel("plLangD", "langD");
-      if ($("#plMissing")) bindSel("plMissing", "missing");
+      if ($("#plMissing")) $("#plMissing").onchange = (e) => { opt.missing2 = e.target.value; save(); settings(); };
       $("#plLangT").onchange = (e) => { opt.langT = e.target.value; save(); settings(); };
       $("#plLangD").onchange = (e) => { opt.langD = e.target.value; save(); settings(); };
       $("#plTest").onclick = () => {
-        const it = items[0]; token++; const tok = token; speechSynthesis.cancel();
+        const it = items[0]; token++; const tok = token; speechSynthesis.cancel(); VI_AI.stop();
         const t = it ? plSpeakText(it.c.term, true) : "Hello"; const d = it ? plSpeakText(it.c.definition, false) || answerOf(it.c) : "Xin chào";
         speak(t, opt.langT, tok).then(() => speak(d, opt.langD, tok));
       };
@@ -734,7 +804,7 @@
     /* ---------- Màn hình phát ---------- */
     const player = () => {
       ctx.stage.innerHTML = `<div class="pl-player font-${opt.font}">
-        <div class="pl-meta"><span id="plSet"></span><span id="plPos"></span></div>
+        <div class="pl-meta"><span id="plSet"></span><span class="pl-ai-status"></span><span id="plPos"></span></div>
         <div class="pl-card">
           <div class="pl-side" id="plTerm"><small>THUẬT NGỮ</small><div class="rich"></div></div>
           <div class="pl-side" id="plDef"><small>ĐỊNH NGHĨA</small><div class="rich"></div></div>
@@ -786,13 +856,19 @@
     /* ---------- Bộ máy đọc ---------- */
     const speakOne = (text, lang, tok) => new Promise((resolve) => {
       if (tok !== token || !text) return resolve();
-      const v = voiceFor(lang);
-      if (!v && voices().length && opt.missing !== "default") {
-        // máy không có giọng cho ngôn ngữ này → không đọc sai giọng, chỉ dừng một lúc để giữ nhịp
-        return ctx.after(resolve, Math.max(1200, (text.length * 70) / opt.rate));
+      const eng = engineFor(lang);
+      // máy không có giọng cho ngôn ngữ này → không đọc sai giọng, chỉ dừng một lúc để giữ nhịp
+      const silent = () => ctx.after(resolve, Math.max(1200, (text.length * 70) / opt.rate));
+      if (eng === "skip") return silent();
+      if (eng === "ai") {
+        VI_AI.synth(text)
+          .then((url) => (tok === token ? VI_AI.play(url, aiRate()) : null))
+          .then(resolve, (e) => { console.warn("Giọng AI lỗi", e); toast("Không tải được giọng AI tiếng Việt – kiểm tra kết nối mạng"); silent(); });
+        return;
       }
+      const v = eng;
       const u = new SpeechSynthesisUtterance(text);
-      u.lang = lang;
+      u.lang = lang.startsWith("vi") ? "vi-VN" : lang;
       try { if (v) u.voice = v; } catch {}
       u.rate = opt.rate;
       let done = false;
@@ -803,6 +879,18 @@
       speechSynthesis.speak(u);
     });
     const speak = async (text, lang, tok) => { for (const part of plChunks(text)) { if (tok !== token) return; await speakOne(part, lang, tok); } };
+    const partsOf = (it) => {
+      const T = { side: "t", text: plSpeakText(it.c.term, true), lang: opt.langT };
+      const D = { side: "d", text: plSpeakText(it.c.mc ? it.c.choices.filter((x) => x.correct).map((x) => x.html).join(" / ") : it.c.definition, opt.examples) || answerOf(it.c), lang: opt.langD };
+      return { td: [T, D], dt: [D, T], t: [T], d: [D] }[opt.content] || [T, D];
+    };
+    // tạo sẵn âm thanh giọng AI cho thẻ hiện tại và 2 thẻ kế tiếp → không phải chờ giữa các thẻ
+    const prefetch = (from) => {
+      if (!usesAI()) return;
+      for (let j = from; j < Math.min(items.length, from + 3); j++) for (const pt of partsOf(items[j])) if (engineFor(pt.lang) === "ai") plChunks(pt.text).forEach((c) => VI_AI.synth(c).catch(() => {}));
+    };
+    // Chrome tải danh sách giọng chậm → đợi tối đa 1,5 giây trước khi đọc
+    const voicesReady = () => voices().length ? Promise.resolve() : new Promise((r) => { const t = setTimeout(r, 1500); speechSynthesis.addEventListener?.("voiceschanged", () => { clearTimeout(t); r(); }, { once: true }); });
     const wait = (sec, tok) => new Promise((r) => { if (!sec || tok !== token) return r(); ctx.after(r, sec * 1000); });
     const run = async (tok) => {
       while (tok === token) {
@@ -811,9 +899,8 @@
           return finish();
         }
         const it = items[idx];
-        const T = { side: "t", text: plSpeakText(it.c.term, true), lang: opt.langT };
-        const D = { side: "d", text: plSpeakText(it.c.mc ? it.c.choices.filter((x) => x.correct).map((x) => x.html).join(" / ") : it.c.definition, opt.examples) || answerOf(it.c), lang: opt.langD };
-        const parts = { td: [T, D], dt: [D, T], t: [T], d: [D] }[opt.content] || [T, D];
+        const parts = partsOf(it);
+        prefetch(idx);
         for (let k = 0; k < parts.length; k++) {
           phase = parts[k].side; render();
           await speak(parts[k].text, parts[k].lang, tok);
@@ -826,12 +913,14 @@
         idx++;
       }
     };
-    const stop = () => { token++; playing = false; phase = ""; speechSynthesis.cancel(); };
+    const stop = () => { token++; playing = false; phase = ""; speechSynthesis.cancel(); VI_AI.stop(); };
     const play = () => {
       if (!items.length) return;
       if (idx >= items.length) idx = 0;
-      token++; speechSynthesis.cancel(); playing = true; phase = "";
-      render(); run(token);
+      token++; speechSynthesis.cancel(); VI_AI.stop(); playing = true; phase = "";
+      render();
+      const tok = token;
+      voicesReady().then(() => tok === token && run(tok));
     };
     const pause = () => { stop(); render(); };
     const jump = (d) => {
@@ -864,6 +953,7 @@
       stop();
       document.removeEventListener("visibilitychange", onVis);
       speechSynthesis.removeEventListener?.("voiceschanged", onVoices);
+      VI_AI.onProgress = null;
       if ("mediaSession" in navigator) { for (const k of ["play", "pause", "nexttrack", "previoustrack"]) try { navigator.mediaSession.setActionHandler(k, null); } catch {} try { navigator.mediaSession.metadata = null; } catch {} }
     };
     settings();

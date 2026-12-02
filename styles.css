@@ -456,3 +456,5 @@ body.has-img .topbar { background: color-mix(in srgb, var(--panel) 92%, transpar
 .pl-warn { background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; border-radius: 10px; padding: 12px 14px; font-size: 14px; line-height: 1.5; }
 body.dark .pl-warn { background: #431407; border-color: #9a3412; color: #fed7aa; }
 .pl-voices { gap: 8px; flex-wrap: wrap; }
+.pl-note { background: color-mix(in srgb, var(--primary) 10%, var(--panel)); border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent); border-radius: 10px; padding: 12px 14px; font-size: 14px; line-height: 1.5; }
+.pl-ai-status { font-size: 13px; }
