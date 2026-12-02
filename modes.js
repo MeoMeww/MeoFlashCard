@@ -196,7 +196,7 @@
   function result(ctx, { score, total, label = "câu đúng", extra = "", wrong = [] }) {
     ctx.bar(1, 1);
     ctx.onKey = null;
-    ctx.stage.innerHTML = `<div class="result-box"><div class="score">${total ? pct(score, total) + "%" : score}</div>
+    ctx.stage.innerHTML = `<div class="result-box">${total ? M.praiseHtml(pct(score, total), ctx.set.id + ":" + ctx.mode.id) : ""}<div class="score">${total ? pct(score, total) + "%" : score}</div>
       <p>${total ? `${score}/${total} ${label}` : label}</p>${extra}
       <div class="row" style="justify-content:center">
         <button class="btn primary" id="again">Chơi lại</button>

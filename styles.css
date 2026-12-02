@@ -458,3 +458,20 @@ body.dark .pl-warn { background: #431407; border-color: #9a3412; color: #fed7aa;
 .pl-voices { gap: 8px; flex-wrap: wrap; }
 .pl-note { background: color-mix(in srgb, var(--primary) 10%, var(--panel)); border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent); border-radius: 10px; padding: 12px 14px; font-size: 14px; line-height: 1.5; }
 .pl-ai-status { font-size: 13px; }
+
+/* ===== Lời khen theo mốc điểm ===== */
+.praise { margin: 0 auto 10px; max-width: 520px; animation: praise-pop .45s cubic-bezier(.2,1.4,.4,1); }
+.praise-emoji { font-size: 64px; line-height: 1.1; }
+.praise-title { font-size: 30px; font-weight: 800; margin-top: 4px; }
+.praise-msg { color: var(--muted); font-size: 16px; margin-top: 4px; }
+.praise-best { margin-top: 8px; font-weight: 700; color: #d97706; }
+.praise-best.muted { font-weight: 500; color: var(--muted); font-size: 14px; }
+.praise.p100 .praise-title { color: #d97706; } .praise.p95 .praise-title { color: #ca8a04; }
+.praise.p90 .praise-title, .praise.p80 .praise-title { color: #16a34a; }
+.praise.p70 .praise-title { color: var(--primary); } .praise.p50 .praise-title { color: #ea580c; } .praise.p0 .praise-title { color: #64748b; }
+.praise.p100 .praise-emoji, .praise.p95 .praise-emoji { animation: praise-bounce 1.2s ease-in-out infinite; }
+@keyframes praise-pop { from { transform: scale(.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+@keyframes praise-bounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+.confetti { position: fixed; inset: 0; pointer-events: none; z-index: 9999; overflow: hidden; }
+.confetti span { position: absolute; top: -20px; width: 9px; height: 14px; border-radius: 2px; animation: confetti-fall linear forwards; }
+@keyframes confetti-fall { to { top: 105vh; transform: rotate(720deg) translateX(40px); } }

@@ -1743,6 +1743,49 @@
     }
     return qs;
   }
+  /* ===================== Lời khen theo mốc điểm (dùng chung cho mọi bài kiểm tra) ===================== */
+  const PRAISE = [
+    [100, "🏆", "Hoàn hảo!", "Đúng tuyệt đối — bạn đã làm chủ bộ thẻ này!", "p100"],
+    [95, "🌟", "Xuất sắc!", "Gần như tuyệt đối, chỉ còn một chút nữa thôi!", "p95"],
+    [90, "🎉", "Tuyệt vời!", "Kết quả rất ấn tượng, giữ vững phong độ nhé!", "p90"],
+    [80, "👏", "Rất tốt!", "Bạn đã nắm khá chắc, ôn lại vài câu sai là ổn.", "p80"],
+    [70, "👍", "Khá tốt!", "Đang tiến bộ rõ rệt, cố thêm chút nữa!", "p70"],
+    [50, "💪", "Cố lên!", "Đã nắm được hơn một nửa — ôn lại các câu sai rồi thử lại nhé.", "p50"],
+    [0, "📚", "Cần ôn thêm", "Đừng nản! Hãy lật thẻ ôn lại rồi làm lại bài.", "p0"],
+  ];
+  // pct: 0–100; key: "<setId>:<chế độ>" để lưu kỷ lục cá nhân (trên máy này)
+  function praiseHtml(pct, key) {
+    pct = Math.max(0, Math.min(100, Math.round(pct)));
+    const [, emoji, title, msg, cls] = PRAISE.find(([min]) => pct >= min);
+    let best = "";
+    if (key) {
+      const all = lsGet("mc-best", {});
+      const prev = all[key];
+      if (prev == null || pct > prev) { all[key] = pct; lsSet("mc-best", all); }
+      if (prev != null && pct > prev) best = `<div class="praise-best">🏅 Kỷ lục mới! <small>(trước: ${prev}%)</small></div>`;
+      else if (prev != null) best = `<div class="praise-best muted">Kỷ lục của bạn: ${Math.max(prev, pct)}%</div>`;
+    }
+    if (pct >= 95) setTimeout(() => confetti(pct === 100 ? 90 : 50), 60);
+    return `<div class="praise ${cls}"><div class="praise-emoji">${emoji}</div><div class="praise-title">${title}</div><div class="praise-msg">${msg}</div>${best}</div>`;
+  }
+  function confetti(n = 60) {
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const box = document.createElement("div");
+    box.className = "confetti";
+    const colors = ["#f43f5e", "#f59e0b", "#10b981", "#3b82f6", "#8b5cf6", "#ec4899"];
+    for (let i = 0; i < n; i++) {
+      const s = document.createElement("span");
+      s.style.left = Math.random() * 100 + "vw";
+      s.style.background = colors[i % colors.length];
+      s.style.animationDelay = Math.random() * 0.6 + "s";
+      s.style.animationDuration = 2.2 + Math.random() * 1.6 + "s";
+      s.style.transform = `rotate(${Math.random() * 360}deg)`;
+      box.append(s);
+    }
+    document.body.append(box);
+    setTimeout(() => box.remove(), 4500);
+  }
+
   function viewQuiz(app, set, onlyIds, filterFn) {
     if (!onlyIds) markUsed(set);
     const qs = buildQuestions(set, onlyIds, filterFn);
@@ -1765,7 +1808,7 @@
       }
       if (i >= qs.length) {
         const pct = Math.round((score / qs.length) * 100);
-        stage.innerHTML = `<div class="result-box"><div class="score">${pct}%</div><p>Đúng ${score}/${qs.length} câu</p>
+        stage.innerHTML = `<div class="result-box">${praiseHtml(pct, onlyIds ? null : set.id + ":mc")}<div class="score">${pct}%</div><p>Đúng ${score}/${qs.length} câu</p>
           <div class="row" style="justify-content:center">
             ${wrong.length ? `<button class="btn primary" id="retryWrong">Làm lại ${wrong.length} câu sai</button>` : ""}
             <button class="btn" id="retryAll">Làm lại tất cả</button>
@@ -1923,7 +1966,7 @@
   // expose cho debug/test
   window.MeoCards = {
     Store, Sync, Auth, mergeData, sanitize, renderRich, plainText, clozeTexts, esc, shuffle, toast, uid, now,
-    lsGet, lsSet, openDialog, confirmDialog, usable, allTags, markUsed, viewStudy, viewQuiz, route, $, $$,
+    lsGet, lsSet, openDialog, confirmDialog, praiseHtml, usable, allTags, markUsed, viewStudy, viewQuiz, route, $, $$,
     setCleanup: (fn) => { if (cleanup) cleanup(); cleanup = fn; },
   };
   boot();
