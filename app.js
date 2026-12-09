@@ -9,7 +9,8 @@
     { GOOGLE_CLIENT_ID: "", DRIVE_FILE_NAME: "flashcards-data.json", AUTO_SYNC_SECONDS: 60 },
     window.APP_CONFIG || {}
   );
-  const SCOPES = "https://www.googleapis.com/auth/drive.appdata openid email profile";
+  const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
+  const SCOPES = DRIVE_SCOPE + " openid email profile";
   const LS = {
     clientId: "mc-client-id",
     token: "mc-token",
@@ -242,6 +243,9 @@
     user: null, // {email, name, picture}
     clientId() { return lsGet(LS.clientId, "") || CFG.GOOGLE_CLIENT_ID || ""; },
     valid() { return !!(this.token && this.token.exp > now() + 30_000); },
+    // Google cho phép bỏ tick từng quyền ở màn đăng nhập → token có thể thiếu quyền Drive
+    driveOk() { return !(this.token && this.token.drive === false); },
+    askedDrive: false,
     init() {
       this.user = lsGet(LS.user);
       const t = lsGet(LS.token);
@@ -264,9 +268,29 @@
       if (!this.ensureClient()) return;
       this.tokenClient.requestAccessToken({ prompt: this.user ? "" : "consent", hint: this.user?.email });
     },
+    // mở lại màn xin quyền của Google, bắt buộc hiện các ô quyền
+    grantDrive() {
+      if (!this.ensureClient()) return;
+      this.tokenClient.requestAccessToken({ prompt: "consent", scope: SCOPES, include_granted_scopes: true, hint: this.user?.email });
+    },
+    explainDrive(force = false) {
+      if (this.askedDrive && !force) return;
+      this.askedDrive = true;
+      openDialog(`<h2>☁ Cần quyền Google Drive để đồng bộ</h2>
+        <p>Bạn đã đăng nhập nhưng <b>chưa cấp quyền Google Drive</b> cho MeoCards, nên app chưa thể sao lưu / đồng bộ bộ thẻ.</p>
+        <p>Bấm <b>Cấp quyền Drive</b>, chọn tài khoản, rồi ở màn hình của Google hãy <b>tick vào ô</b>:</p>
+        <div class="pl-note">☑ <i>Xem, tạo và xoá dữ liệu cấu hình riêng của ứng dụng này trong Google Drive</i><br>
+        <small class="muted">(tiếng Anh: "See, create, and delete its own configuration data in your Google Drive")</small></div>
+        <p class="muted" style="font-size:14px">App chỉ dùng một thư mục ẩn riêng của MeoCards trong Drive — không đọc được các file khác của bạn.</p>
+        <div class="actions"><button class="btn" value="cancel">Để sau</button><button class="btn primary" value="ok">Cấp quyền Drive</button></div>`,
+        () => { this.grantDrive(); });
+    },
     async onToken(resp) {
       if (resp.error) { toast("Đăng nhập thất bại: " + resp.error); return; }
-      this.token = { access_token: resp.access_token, exp: now() + (Number(resp.expires_in) || 3600) * 1000 };
+      let drive = true;
+      try { drive = google.accounts.oauth2.hasGrantedAllScopes(resp, DRIVE_SCOPE); }
+      catch { drive = !resp.scope || String(resp.scope).split(" ").includes(DRIVE_SCOPE); }
+      this.token = { access_token: resp.access_token, exp: now() + (Number(resp.expires_in) || 3600) * 1000, drive };
       lsSet(LS.token, this.token);
       try {
         const r = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", { headers: { Authorization: "Bearer " + this.token.access_token } });
@@ -277,6 +301,7 @@
         if (prev !== this.user.email) switchAccount(this.user.email);
       } catch (e) { console.warn(e); }
       renderAuth();
+      if (!drive) { Sync.status("⚠ Chưa cấp quyền Google Drive — bấm để cấp quyền", "err"); this.explainDrive(true); return; }
       Sync.now();
     },
     logout() {
@@ -322,7 +347,14 @@
     async api(url, opts = {}) {
       const r = await fetch(url, { ...opts, headers: { Authorization: "Bearer " + Auth.token.access_token, ...(opts.headers || {}) } });
       if (r.status === 401) { Auth.token = null; lsDel(LS.token); throw Object.assign(new Error("401"), { code: 401 }); }
-      if (!r.ok) throw new Error("Drive " + r.status + ": " + (await r.text()).slice(0, 200));
+      if (!r.ok) {
+        const body = await r.text();
+        if (r.status === 403 && /insufficient|scope/i.test(body)) {
+          Auth.token.drive = false; lsSet(LS.token, Auth.token);
+          throw Object.assign(new Error("Chưa cấp quyền Google Drive"), { code: "scope" });
+        }
+        throw new Error("Drive " + r.status + ": " + body.slice(0, 200));
+      }
       return r;
     },
     async findFile() {
@@ -444,6 +476,7 @@
     async now() {
       if (!Auth.user) return;
       if (!Auth.valid()) { this.status("⟳ Phiên Google hết hạn — bấm để kết nối lại", "err"); return; }
+      if (!Auth.driveOk()) { this.status("⚠ Chưa cấp quyền Google Drive — bấm để cấp quyền", "err"); return; }
       if (this.busy) { this.again = true; return; }
       this.busy = true;
       this.status("Đang đồng bộ…");
@@ -463,6 +496,7 @@
       } catch (e) {
         console.error(e);
         if (e.code === 401) this.status("⟳ Phiên Google hết hạn — bấm để kết nối lại", "err");
+        else if (e.code === "scope") { this.status("⚠ Chưa cấp quyền Google Drive — bấm để cấp quyền", "err"); Auth.explainDrive(); }
         else this.status("⚠ Lỗi đồng bộ — sẽ thử lại", "err");
       } finally {
         this.busy = false;
@@ -575,6 +609,7 @@
     const left = Math.ceil((lastManualSync + COOLDOWN - now()) / 1000);
     if (left > 0) { toast(`Vui lòng đợi ${left}s`); return; }
     if (!Auth.valid()) { toast("Phiên Google hết hạn — đang kết nối lại…"); Auth.login(); return; }
+    if (!Auth.driveOk()) { Auth.explainDrive(true); return; }
     if (kind === "pull" && !(await confirmDialog("Tải bản sao lưu từ Google Drive và THAY TOÀN BỘ dữ liệu trên máy này? Thay đổi chưa đồng bộ sẽ mất.", "Tải sao lưu", true))) return;
     lastManualSync = now();
     try {
@@ -582,6 +617,7 @@
       else { const ok = await Sync.pull(); toast(ok ? "✓ Đã tải sao lưu từ Google Drive" : "Chưa có bản sao lưu nào trên Drive"); route(); }
     } catch (e) {
       console.error(e);
+      if (e.code === "scope") { Auth.explainDrive(true); return; }
       toast("Lỗi: " + (e.code === 401 ? "phiên Google hết hạn, hãy đăng nhập lại" : e.message));
     }
   }
@@ -1946,7 +1982,7 @@
     $("#btnSettings").onclick = () => openSettings(false);
     applyTheme(lsGet("mc-theme", {}));
     $("#btnTheme").onclick = openThemeDialog;
-    $("#syncStatus").onclick = () => { if (Auth.user && !Auth.valid()) Auth.login(); else Sync.now(); };
+    $("#syncStatus").onclick = () => { if (Auth.user && !Auth.valid()) Auth.login(); else if (Auth.user && !Auth.driveOk()) Auth.explainDrive(true); else Sync.now(); };
     $("#syncStatus").style.cursor = "pointer";
     window.addEventListener("hashchange", route);
     route();
