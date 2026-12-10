@@ -475,3 +475,9 @@ body.dark .pl-warn { background: #431407; border-color: #9a3412; color: #fed7aa;
 .confetti { position: fixed; inset: 0; pointer-events: none; z-index: 9999; overflow: hidden; }
 .confetti span { position: absolute; top: -20px; width: 9px; height: 14px; border-radius: 2px; animation: confetti-fall linear forwards; }
 @keyframes confetti-fall { to { top: 105vh; transform: rotate(720deg) translateX(40px); } }
+
+/* ===== Footer ===== */
+.site-footer { text-align: center; font-size: 13px; color: var(--muted); padding: 18px 12px 28px; }
+.site-footer a { color: var(--muted); }
+.site-footer a:hover { color: var(--primary); }
+body.has-img .site-footer, body.has-img .site-footer a { color: var(--text); }
