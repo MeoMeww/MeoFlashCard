@@ -1781,13 +1781,13 @@
   }
   /* ===================== Lời khen theo mốc điểm (dùng chung cho mọi bài kiểm tra) ===================== */
   const PRAISE = [
-    [100, "🏆", "Hoàn hảo!", "Đúng tuyệt đối — bạn đã làm chủ bộ thẻ này!", "p100"],
-    [95, "🌟", "Xuất sắc!", "Gần như tuyệt đối, chỉ còn một chút nữa thôi!", "p95"],
-    [90, "🎉", "Tuyệt vời!", "Kết quả rất ấn tượng, giữ vững phong độ nhé!", "p90"],
-    [80, "👏", "Rất tốt!", "Bạn đã nắm khá chắc, ôn lại vài câu sai là ổn.", "p80"],
-    [70, "👍", "Khá tốt!", "Đang tiến bộ rõ rệt, cố thêm chút nữa!", "p70"],
-    [50, "💪", "Cố lên!", "Đã nắm được hơn một nửa — ôn lại các câu sai rồi thử lại nhé.", "p50"],
-    [0, "📚", "Cần ôn thêm", "Đừng nản! Hãy lật thẻ ôn lại rồi làm lại bài.", "p0"],
+    [100, "🏆", "Perfect!", "Flawless — you've mastered this set!", "p100"],
+    [95, "🌟", "Outstanding!", "Almost perfect — just a tiny bit more!", "p95"],
+    [90, "🎉", "Excellent!", "Impressive result — keep up the great work!", "p90"],
+    [80, "👏", "Great job!", "You know this well — review a few misses and you're there.", "p80"],
+    [70, "👍", "Good work!", "You're clearly improving — keep pushing!", "p70"],
+    [50, "💪", "Keep going!", "You've got more than half — review your mistakes and try again.", "p50"],
+    [0, "📚", "Needs more practice", "Don't give up! Review the cards and try again.", "p0"],
   ];
   // pct: 0–100; key: "<setId>:<chế độ>" để lưu kỷ lục cá nhân (trên máy này)
   function praiseHtml(pct, key) {
@@ -1798,8 +1798,8 @@
       const all = lsGet("mc-best", {});
       const prev = all[key];
       if (prev == null || pct > prev) { all[key] = pct; lsSet("mc-best", all); }
-      if (prev != null && pct > prev) best = `<div class="praise-best">🏅 Kỷ lục mới! <small>(trước: ${prev}%)</small></div>`;
-      else if (prev != null) best = `<div class="praise-best muted">Kỷ lục của bạn: ${Math.max(prev, pct)}%</div>`;
+      if (prev != null && pct > prev) best = `<div class="praise-best">🏅 New record! <small>(previous: ${prev}%)</small></div>`;
+      else if (prev != null) best = `<div class="praise-best muted">Your best: ${Math.max(prev, pct)}%</div>`;
     }
     if (pct >= 95) setTimeout(() => confetti(pct === 100 ? 90 : 50), 60);
     return `<div class="praise ${cls}"><div class="praise-emoji">${emoji}</div><div class="praise-title">${title}</div><div class="praise-msg">${msg}</div>${best}</div>`;
@@ -1844,11 +1844,11 @@
       }
       if (i >= qs.length) {
         const pct = Math.round((score / qs.length) * 100);
-        stage.innerHTML = `<div class="result-box">${praiseHtml(pct, onlyIds ? null : set.id + ":mc")}<div class="score">${pct}%</div><p>Đúng ${score}/${qs.length} câu</p>
+        stage.innerHTML = `<div class="result-box">${praiseHtml(pct, onlyIds ? null : set.id + ":mc")}<div class="score">${pct}%</div><p>${score}/${qs.length} correct</p>
           <div class="row" style="justify-content:center">
-            ${wrong.length ? `<button class="btn primary" id="retryWrong">Làm lại ${wrong.length} câu sai</button>` : ""}
-            <button class="btn" id="retryAll">Làm lại tất cả</button>
-            <a class="btn" href="#/set/${set.id}/mode/flashcards">Lật thẻ</a></div></div>`;
+            ${wrong.length ? `<button class="btn primary" id="retryWrong">Retry ${wrong.length} missed</button>` : ""}
+            <button class="btn" id="retryAll">Retry all</button>
+            <a class="btn" href="#/set/${set.id}/mode/flashcards">Flashcards</a></div></div>`;
         if ($("#retryWrong")) $("#retryWrong").onclick = () => viewQuiz(app, set, wrong.slice(), filterFn);
         $("#retryAll").onclick = () => viewQuiz(app, set, null, filterFn);
         $("#bar").style.width = "100%";

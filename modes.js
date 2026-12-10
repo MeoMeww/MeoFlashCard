@@ -193,20 +193,20 @@
     ctx.stage.innerHTML = `<div class="empty"><div class="big">🧩</div><p>${esc(msg)}</p>
       <div class="row" style="justify-content:center"><button class="btn primary" data-modes="${ctx.set.id}">Chọn chế độ khác</button><a class="btn" href="#/set/${ctx.set.id}/edit">Sửa bộ thẻ</a></div></div>`;
   }
-  function result(ctx, { score, total, label = "câu đúng", extra = "", wrong = [] }) {
+  function result(ctx, { score, total, label = "correct", extra = "", wrong = [] }) {
     ctx.bar(1, 1);
     ctx.onKey = null;
     ctx.stage.innerHTML = `<div class="result-box">${total ? M.praiseHtml(pct(score, total), ctx.set.id + ":" + ctx.mode.id) : ""}<div class="score">${total ? pct(score, total) + "%" : score}</div>
       <p>${total ? `${score}/${total} ${label}` : label}</p>${extra}
       <div class="row" style="justify-content:center">
-        <button class="btn primary" id="again">Chơi lại</button>
-        <button class="btn" data-modes="${ctx.set.id}">Chế độ khác</button>
-        <a class="btn" href="#/">Thư viện</a></div></div>`;
+        <button class="btn primary" id="again">Play again</button>
+        <button class="btn" data-modes="${ctx.set.id}">Other modes</button>
+        <a class="btn" href="#/">Library</a></div></div>`;
     $("#again").onclick = ctx.restart;
     if (wrong.length) {
       const el = document.createElement("div");
       el.className = "wrong-list";
-      el.innerHTML = `<div class="field-label" style="margin:14px 0 6px">Cần ôn lại (${wrong.length})</div>` +
+      el.innerHTML = `<div class="field-label" style="margin:14px 0 6px">Needs review (${wrong.length})</div>` +
         wrong.map((c) => `<div class="wrong-item"><div class="rich">${M.renderRich(c.term)}</div><div class="rich muted">${answerHtml(c)}</div></div>`).join("");
       $(".result-box").append(el);
     }
@@ -466,7 +466,7 @@
       const group = cards.slice(i, i + ROUND);
       if (!group.length) {
         const secs = Math.round((now() - t0) / 1000);
-        return result(ctx, { score: cards.length - wrongSet.size, total: cards.length, label: "cặp ghép đúng ngay lần đầu", extra: `<p class="muted">⏱ ${secs}s · ${mistakes} lần nhầm</p>`, wrong: cards.filter((c) => wrongSet.has(c.id)) });
+        return result(ctx, { score: cards.length - wrongSet.size, total: cards.length, label: "pairs matched on first try", extra: `<p class="muted">⏱ ${secs}s · ${mistakes} mistake${mistakes === 1 ? "" : "s"}</p>`, wrong: cards.filter((c) => wrongSet.has(c.id)) });
       }
       ctx.bar(i, cards.length);
       const left = shuffle(group), right = shuffle(group);
@@ -501,7 +501,7 @@
   MODES.drawing = (ctx) => {
     let i = 0, score = 0; const wrong = [];
     const show = () => {
-      if (i >= ctx.cards.length) return result(ctx, { score, total: ctx.cards.length, label: "thẻ tự chấm đúng", wrong });
+      if (i >= ctx.cards.length) return result(ctx, { score, total: ctx.cards.length, label: "cards marked correct", wrong });
       const c = ctx.cards[i];
       ctx.bar(i, ctx.cards.length);
       ctx.stage.innerHTML = `<div class="quiz-q"><div class="muted" style="font-size:13px;margin-bottom:8px">Thẻ ${i + 1}/${ctx.cards.length} · Vẽ câu trả lời rồi so với đáp án</div>
@@ -607,7 +607,7 @@
       speechSynthesis.speak(u);
     };
     const show = () => {
-      if (i >= ctx.cards.length) return result(ctx, { score, total: ctx.cards.length, label: "thẻ tự chấm đúng", wrong });
+      if (i >= ctx.cards.length) return result(ctx, { score, total: ctx.cards.length, label: "cards marked correct", wrong });
       const c = ctx.cards[i];
       ctx.bar(i, ctx.cards.length);
       const noVi = lang === "vi-VN" && voices().length && !voiceFor("vi-VN");
@@ -1015,7 +1015,7 @@
     const PARTS = ["😀", "😐", "😟", "😨", "😰", "😱", "💀"];
     let i = 0, score = 0; const wrong = [];
     const show = () => {
-      if (i >= cards.length) return result(ctx, { score, total: cards.length, label: "từ đoán đúng", wrong });
+      if (i >= cards.length) return result(ctx, { score, total: cards.length, label: "words guessed", wrong });
       const c = cards[i];
       ctx.bar(i, cards.length);
       const word = termText(c);
@@ -1067,7 +1067,7 @@
     const state = {}; // l -> ok/bad
     let i = 0, score = 0; const wrong = [];
     const show = () => {
-      if (i >= order.length) return result(ctx, { score, total: order.length, label: "chữ cái đúng", wrong });
+      if (i >= order.length) return result(ctx, { score, total: order.length, label: "letters correct", wrong });
       const l = order[i];
       const c = byL[l][Math.floor(Math.random() * byL[l].length)];
       ctx.bar(i, order.length);
@@ -1104,7 +1104,7 @@
     ctx.stage.innerHTML = `<div class="attack-top"><span class="chip" id="score">Điểm 0</span><span class="chip" id="streak">🔥 0</span><span class="qtimer" id="clock">⏱ ${TOTAL}s</span></div><div id="q"></div>`;
     const end = () => {
       ctx.timers.forEach(clearInterval);
-      result(ctx, { score: `${score}`, total: 0, label: `điểm · ${asked} câu · chuỗi tốt nhất ${best}`, extra: `<p class="muted">Đúng ${asked - wrongSet.size}/${asked}</p>`, wrong: cards.filter((c) => wrongSet.has(c.id)) });
+      result(ctx, { score: `${score}`, total: 0, label: `points · ${asked} questions · best streak ${best}`, extra: `<p class="muted">${asked - wrongSet.size}/${asked} correct</p>`, wrong: cards.filter((c) => wrongSet.has(c.id)) });
     };
     ctx.every(() => { left--; const el = $("#clock"); if (!el) return; el.textContent = `⏱ ${left}s`; el.classList.toggle("warn", left <= 10); if (left <= 0) end(); }, 1000);
     let locked = false;
